@@ -381,8 +381,8 @@ struct TransactionBackfillTests {
             .contains { $0.bankTransactionID == "T-OLD" })
     }
 
-    @Test("A real server error still stops the backfill")
-    func backfillStopsOnRealError() async throws {
+    @Test("A partial history page saves returned rows and keeps its retry date", arguments: [true, false])
+    func backfillStopsOnRealError(hasRows: Bool) async throws {
         let (container, engine) = try makeEngine()
         let context = container.mainContext
         let credentialID = UUID()
@@ -393,12 +393,12 @@ struct TransactionBackfillTests {
         insertPosted(in: context, id: "T-NEW", daysAgo: 10, account: account, now: now)
         try context.save()
 
-        let stub = StubFetch { _, _ in
-            self.accountSet(
-                [],
-                errors: [SimpleFINServerError(code: "err", message: "the bank is unavailable")]
-            )
-        }
+        let historicalRows = hasRows ? [posted("T-OLD", daysAgo: 40, now: now)] : []
+        let partialPage = accountSet(
+            historicalRows,
+            errors: [SimpleFINServerError(code: "con.", message: "the bank is unavailable", connectionID: "CON-2")]
+        )
+        let cleanPage = accountSet(historicalRows)
 
         let cursor = now.addingTimeInterval(-10 * 86_400)
         let outcome = await engine.backfillHistory(
@@ -406,16 +406,32 @@ struct TransactionBackfillTests {
             accessURL: accessURL(),
             cursor: cursor,
             targetDate: now.addingTimeInterval(-100 * 86_400),
-            fetch: { url, start, end in try await stub.fetch(url, start, end) },
+            fetch: { _, _, _ in partialPage },
             maxPages: 5,
             now: now,
             calendar: calendar()
         )
         #expect(outcome.failure == "the bank is unavailable")
         #expect(!outcome.reachedTarget)
-        #expect(outcome.transactionsInserted == 0)
+        #expect(outcome.transactionsInserted == (hasRows ? 1 : 0))
         #expect(outcome.nextCursor == cursor)
+        #expect(outcome.lastSearchedDate == nil)
         #expect(outcome.pagesAttempted == 1)
+        #expect(try context.fetch(FetchDescriptor<LedgerTransaction>())
+            .contains { $0.bankTransactionID == "T-OLD" } == hasRows)
+
+        let retry = await engine.backfillHistory(
+            institutionID: try holder(in: context).persistentModelID,
+            accessURL: accessURL(),
+            cursor: try #require(outcome.nextCursor),
+            targetDate: now.addingTimeInterval(-50 * 86_400),
+            fetch: { _, _, _ in cleanPage },
+            maxPages: 1,
+            now: now,
+            calendar: calendar()
+        )
+        #expect(retry.reachedTarget)
+        #expect(retry.transactionsInserted == 0)
     }
 
     @Test("A normal sync does not surface a range warning as a failure")

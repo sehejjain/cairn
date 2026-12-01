@@ -33,6 +33,8 @@ public struct SyncOutcome: Sendable, Equatable {
     public var pendingPromoted: Int = 0
     public var stalePendingRemoved: Int = 0
     public var serverErrors: [String] = []
+    /// Useful data was saved despite an error in the server response.
+    public var isPartial: Bool = false
     /// The start bound used by the successful primary fetch. History backfill
     /// continues from this boundary rather than inferring one from stored rows.
     public var requestedStartDate: Date?
@@ -293,6 +295,8 @@ public actor SyncEngine {
                     )
                 }
                 return outcome
+            } catch SimpleFINError.institutionGone {
+                throw SimpleFINError.institutionGone
             } catch {
                 if Self.isRangeLimitError(error), !isLast {
                     await cairnLog(.warning, "Range rejected: \(Self.describe(error)). Retrying with a shorter window.")
@@ -361,10 +365,6 @@ public actor SyncEngine {
         }
 
         var outcome = SyncOutcome()
-        // The bridge can return every requested row *and* an errlist warning
-        // that the range is longer than it recommends. That is not a failure:
-        // only errors that are not range notes block the cursor and show a
-        // banner.
         let realErrors = accountSet.errors.filter { !Self.isRangeLimitError($0.message) }
         let hadServerErrors = !realErrors.isEmpty
 
@@ -378,16 +378,24 @@ public actor SyncEngine {
             owner.name = first.name.isEmpty ? Self.fallbackName(for: accessURL) : first.name
         }
 
-        // Attach per-connection metadata, clearing stale errors; then apply any
-        // errors to the connection they name (or the owner if unspecified).
+        // Resolve errors against saved as well as returned connections. A
+        // failing bank or account may be absent from the response entirely.
+        let siblings = try siblingInstitutions(credentialID: owner.credentialID)
+        owner.lastSyncError = nil
         for connection in accountSet.connections {
             guard let target = owners[connection.id] else { continue }
             apply(connection, to: target)
             target.lastSyncError = nil
         }
+        var affectedConnectionIDs: Set<String> = []
+        var hasUnscopedError = false
         for error in realErrors {
-            let target = error.connectionID.flatMap { owners[$0] } ?? owner
-            target.lastSyncError = error.message
+            let affected = Self.affectedConnectionIDs(for: error, in: accountSet, saved: siblings)
+            affectedConnectionIDs.formUnion(affected)
+            hasUnscopedError = hasUnscopedError || affected.isEmpty
+            let targets = siblings.filter { affected.contains($0.bankConnectionID) }
+            for target in targets { target.lastSyncError = error.message }
+            if targets.isEmpty { owner.lastSyncError = error.message }
         }
         outcome.serverErrors = realErrors.map(\.message)
         outcome.ambiguousConnections = duplicates.count
@@ -422,17 +430,27 @@ public actor SyncEngine {
             try recordSnapshot(for: account, now: now, calendar: calendar)
         }
 
-        // Only advance the sync cursor when the fetch was clean; otherwise
-        // retry the same window next time. A single fetch covers every
-        // connection sharing this credential, so mark them all as synced.
+        // The credential cursor must still cover the bank that missed this
+        // window. Returned accounts with scoped errors elsewhere can show
+        // their own successful refresh without moving that shared cursor.
         if !hadServerErrors {
-            var synced = Set(owners.values.map(\.persistentModelID))
-            synced.insert(owner.persistentModelID)
-            for sibling in try siblingInstitutions(credentialID: owner.credentialID)
-            where synced.contains(sibling.persistentModelID) {
+            for sibling in owners.values {
                 sibling.lastSyncDate = now
                 sibling.lastSuccessfulFetch = now
             }
+            owner.lastSyncDate = now
+            owner.lastSuccessfulFetch = now
+        } else if !hasUnscopedError {
+            let refreshed = Set(accountSet.accounts.map(\.connectionID)).subtracting(affectedConnectionIDs)
+            for connectionID in refreshed {
+                guard let sibling = owners[connectionID], sibling !== owner else { continue }
+                sibling.lastSyncDate = now
+                sibling.lastSuccessfulFetch = now
+                outcome.isPartial = true
+            }
+        }
+        if hadServerErrors, outcome.transactionsInserted > 0 || outcome.transactionsUpdated > 0 {
+            outcome.isPartial = true
         }
 
         try modelContext.save()
@@ -453,6 +471,26 @@ public actor SyncEngine {
                 + "updated=\(outcome.transactionsUpdated) serverErrors=\(outcome.serverErrors.count)"
         )
         return outcome
+    }
+
+    /// Account IDs can repeat across banks. Without a connection ID, treat
+    /// each match as affected. Unknown or incomplete scope stays credential-wide.
+    private static func affectedConnectionIDs(
+        for error: SimpleFINServerError,
+        in accountSet: SimpleFINAccountSet,
+        saved: [Institution]
+    ) -> Set<String> {
+        guard error.prefix == "con" || error.prefix == "act" else { return [] }
+        if let connectionID = error.connectionID, !connectionID.isEmpty { return [connectionID] }
+        guard error.prefix == "act", let accountID = error.accountID, !accountID.isEmpty else { return [] }
+        let returned = accountSet.accounts.filter { $0.id == accountID }.map(\.connectionID)
+        let stored = saved.filter { institution in
+            (institution.accounts ?? []).contains {
+                $0.sourceRaw == AccountSource.simpleFIN.rawValue && $0.bankAccountID == accountID
+            }
+        }.map(\.bankConnectionID)
+        let matches = Set(returned + stored)
+        return matches.contains("") ? [] : matches
     }
 
     // MARK: - Historical backfill
@@ -532,16 +570,7 @@ public actor SyncEngine {
                 let accountSet = try await fetch(accessURL, start, cursor)
                 outcome.pagesFetched += 1
 
-                // A range note that comes with rows is a warning: the bridge
-                // returned the data and may cap the range later, so keep it.
                 let hardError = accountSet.errors.first { !Self.isRangeLimitError($0.message) }
-                if let hardError {
-                    outcome.failure = hardError.message
-                    requestDiagnostics.append(
-                        "Backfill window \(formatter.string(from: start))..<\(formatter.string(from: cursor)): server error."
-                    )
-                    break
-                }
                 if let warning = accountSet.errors.first(where: { Self.isRangeLimitError($0.message) }) {
                     rangeWarnings.append(warning.message)
                 }
@@ -570,8 +599,15 @@ public actor SyncEngine {
                     "Backfill window \(formatter.string(from: start))..<\(formatter.string(from: cursor)): "
                         + "transactions=\(transactions), accounts=\(accountSet.accounts.count), "
                         + "oldestReturned=\(oldestReturned), newestReturned=\(newestReturned), "
-                        + "unresolved=\(outcome.unresolvedAccounts - unresolvedBeforePage)."
+                        + "unresolved=\(outcome.unresolvedAccounts - unresolvedBeforePage), "
+                        + "serverError=\(hardError != nil)."
                 )
+                // Returned rows are useful, but a partial page cannot confirm
+                // that this window was covered for every saved connection.
+                if let hardError {
+                    outcome.failure = hardError.message
+                    break
+                }
                 guard outcome.unresolvedAccounts == unresolvedBeforePage else {
                     outcome.failure = "some historical accounts are not mapped to saved accounts"
                     break

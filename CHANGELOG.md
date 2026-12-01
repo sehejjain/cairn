@@ -6,6 +6,14 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Show successful bank updates when another bank on the same SimpleFIN
+  connection reports an error. Import transactions returned in incomplete
+  history responses and keep the saved date so any missing rows can be retried.
+- Combine overlapping refresh requests and let a running refresh finish
+  before merging duplicate bank connections.
+
 ## [1.7.0] - 2026-11-23
 
 ### Added

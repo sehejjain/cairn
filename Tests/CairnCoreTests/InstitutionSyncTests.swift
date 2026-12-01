@@ -101,6 +101,64 @@ struct InstitutionSyncTests {
         #expect(byName["Bank B"]?.accounts?.first?.name == "B Checking")
     }
 
+    @Test("Only healthy banks advance after a partial response", arguments: [
+        SimpleFINServerError(code: "con.", message: "Upgrade in progress", connectionID: "CON-B"),
+        SimpleFINServerError(code: "act.failed", message: "Upgrade in progress", accountID: "2"),
+        SimpleFINServerError(code: "gen.", message: "Upgrade in progress"),
+        SimpleFINServerError(code: "act.failed", message: "Upgrade in progress", accountID: "unknown"),
+    ])
+    func partialRefreshKeepsSharedCursor(error: SimpleFINServerError) async throws {
+        let (container, engine) = try makeEngine()
+        let context = container.mainContext
+        let credentialID = UUID()
+        let owner = Institution(bankConnectionID: "", name: "Holder", credentialID: credentialID)
+        context.insert(owner)
+        try context.save()
+
+        let accessURL = URL(string: "https://demo:demo@example.com/simplefin")!
+        let firstSync = Date(timeIntervalSince1970: 1_800_000_000)
+        let latestSync = firstSync.addingTimeInterval(86_400)
+        let a = SimpleFINConnection(id: "CON-A", name: "Bank A", organizationID: "ORG-A")
+        let b = SimpleFINConnection(id: "CON-B", name: "Bank B", organizationID: "ORG-B")
+        let accountA = SimpleFINAccount(id: "1", name: "Checking", connectionID: a.id, currency: .usd,
+                                        balanceMinorUnits: 100)
+        let accountB = SimpleFINAccount(id: "2", name: "Savings", connectionID: b.id, currency: .usd,
+                                        balanceMinorUnits: 200)
+        let clean = SimpleFINAccountSet(connections: [a, b], accounts: [accountA, accountB], errors: [])
+        _ = try await engine.applyAccountSet(
+            clean, institutionID: owner.persistentModelID, accessURL: accessURL, now: firstSync
+        )
+
+        let partial = SimpleFINAccountSet(connections: [a], accounts: [accountA], errors: [error])
+        let outcome = try await engine.applyAccountSet(
+            partial, institutionID: owner.persistentModelID, accessURL: accessURL, now: latestSync
+        )
+
+        let scoped = error.connectionID == b.id || error.accountID == accountB.id
+        let readContext = ModelContext(container)
+        let saved = try readContext.fetch(FetchDescriptor<Institution>())
+        let savedOwner = try #require(saved.first { $0.isCredentialHolder })
+        let savedA = try #require(saved.first { $0.bankConnectionID == a.id })
+        let savedB = try #require(saved.first { $0.bankConnectionID == b.id })
+        #expect(outcome.isPartial == scoped)
+        #expect(outcome.accountsUpserted == 1)
+        #expect(outcome.serverErrors == [error.message])
+        #expect(savedA.lastSuccessfulFetch == (scoped ? latestSync : firstSync))
+        #expect(savedA.lastSyncError == nil)
+        #expect(savedB.lastSuccessfulFetch == firstSync)
+        #expect(savedB.lastSyncError == (scoped ? error.message : nil))
+        #expect(savedOwner.lastSuccessfulFetch == firstSync)
+        #expect(savedOwner.lastSyncDate == firstSync)
+        #expect(savedOwner.lastSyncError == (scoped ? nil : error.message))
+
+        _ = try await engine.applyAccountSet(
+            clean, institutionID: owner.persistentModelID, accessURL: accessURL, now: latestSync
+        )
+        let recoveryContext = ModelContext(container)
+        let recovered = try recoveryContext.fetch(FetchDescriptor<Institution>())
+        #expect(recovered.allSatisfy { $0.lastSyncDate == latestSync && $0.lastSyncError == nil })
+    }
+
     @Test("Placeholder names are the host, the legacy label, or empty")
     func placeholderDetection() {
         let url = URL(string: "https://bridge.simplefin.org/simplefin")!

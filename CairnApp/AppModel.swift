@@ -114,6 +114,8 @@ final class AppModel {
     @ObservationIgnored private var credentialsScanReady = false
     /// Coalesces repair passes: a remote change can arrive while one is running.
     @ObservationIgnored private var isRepairingConnections = false
+    @ObservationIgnored private var connectionRepairTask: Task<Void, Never>?
+    @ObservationIgnored private var activeSync: (id: UUID, force: Bool, task: Task<SyncState, Never>)?
     /// Set while a sync resumed by a restored connection is in flight, so a
     /// second path update cannot start an overlapping pass.
     @ObservationIgnored var isResumingAfterReconnect = false
@@ -418,10 +420,26 @@ final class AppModel {
     /// credential that merged away onto the survivor, so a device that held only
     /// the retired copy keeps access.
     private func repairConnections() async {
+        if let connectionRepairTask {
+            await connectionRepairTask.value
+            return
+        }
         guard storeFailure == nil, !isRepairingConnections else { return }
         isRepairingConnections = true
-        defer { isRepairingConnections = false }
+        let precedingSync = activeSync?.task
+        let task = Task {
+            _ = await precedingSync?.value
+            await performConnectionRepair()
+        }
+        connectionRepairTask = task
+        defer {
+            connectionRepairTask = nil
+            isRepairingConnections = false
+        }
+        await task.value
+    }
 
+    private func performConnectionRepair() async {
         do {
             let repairedCurrencies = try await engine.repairBlankHoldingCurrencies()
             let outcome = try await engine.repairDuplicateConnections()
@@ -758,7 +776,7 @@ final class AppModel {
         keeping survivorID: PersistentIdentifier,
         duplicates duplicateIDs: [PersistentIdentifier]
     ) async throws -> Int {
-        guard syncState != .syncing, !isRepairingConnections, credentialsScanReady else {
+        guard activeSync == nil, syncState != .syncing, !isRepairingConnections, credentialsScanReady else {
             throw SyncEngine.AccountConsolidationError.updatesInProgress
         }
         isRepairingConnections = true
@@ -770,11 +788,27 @@ final class AppModel {
 
     @discardableResult
     func syncAll(force: Bool) async -> SyncState {
+        let precedingSync = activeSync
+        if let precedingSync, !force || precedingSync.force { return await precedingSync.task.value }
+        let precedingRepair = connectionRepairTask
+        let id = UUID()
+        let task = Task {
+            defer { if activeSync?.id == id { activeSync = nil } }
+            _ = await precedingSync?.task.value
+            await precedingRepair?.value
+            return await performSyncAll(force: force)
+        }
+        activeSync = (id, force, task)
+        return await task.value
+    }
+
+    private func performSyncAll(force: Bool) async -> SyncState {
         let context = container.mainContext
-        let institutions = (try? context.fetch(FetchDescriptor<Institution>())) ?? []
         // Apple Wallet is refreshed through FinanceKit, so a device with only
         // Wallet accounts still has something to sync.
         let walletReady = await isWalletConnected()
+        let institutions = (try? context.fetch(FetchDescriptor<Institution>())) ?? []
+        let historyAlreadyRunning = activeHistoryBackfills
 
         guard walletReady || !institutions.isEmpty else {
             syncState = .idle
@@ -787,6 +821,7 @@ final class AppModel {
             "syncAll: \(institutions.count) institution(s), force=\(force), wallet=\(walletReady)"
         )
         var failures: [String] = []
+        var warnings: [String] = []
         var missingCredentialIDs: [UUID] = []
         var missingCredentialNames: [String] = []
         var skipped = 0
@@ -860,7 +895,18 @@ final class AppModel {
                             + "inserted=\(outcome.transactionsInserted) updated=\(outcome.transactionsUpdated) "
                             + "serverErrors=\(outcome.serverErrors.count)"
                     )
-                    failures.append(contentsOf: outcome.serverErrors.map { "\(name): \($0)" })
+                    if !outcome.serverErrors.isEmpty {
+                        if outcome.isPartial {
+                            warnings.append(contentsOf: outcome.serverErrors)
+                        } else {
+                            failures.append(contentsOf: outcome.serverErrors)
+                            continue
+                        }
+                        // A prior failed page already established the retry point.
+                        guard loadHistoryBackfillProgress(for: institution.credentialID)?.lastAttemptFailed != true
+                        else { continue }
+                    }
+                    guard !historyAlreadyRunning.contains(institution.credentialID) else { continue }
                     let wasLongGap = previousSuccessfulFetch.map {
                         now.timeIntervalSince($0) > TimeInterval(SyncEngine.maximumRequestDays * 86_400)
                     } ?? false
@@ -870,12 +916,15 @@ final class AppModel {
                         name: name,
                         requestedStartDate: outcome.requestedStartDate,
                         accountSetFingerprint: outcome.accountSetFingerprint,
-                        reopenForLongGap: wasLongGap,
+                        reopenForLongGap: wasLongGap && outcome.serverErrors.isEmpty,
                         now: now
                     )
                 } else {
                     // A throttled primary refresh can still use any remaining
                     // daily requests to resume an already-started history scan.
+                    guard !historyAlreadyRunning.contains(institution.credentialID),
+                          loadHistoryBackfillProgress(for: institution.credentialID)?.lastAttemptFailed == false
+                    else { continue }
                     await backfillIfNeeded(
                         institution: institution,
                         accessURL: accessURL,
@@ -904,7 +953,7 @@ final class AppModel {
         }
 
         await refreshBudget()
-        await cairnLog(.info, "syncAll finished: failures=\(failures.count) skipped=\(skipped)")
+        await cairnLog(.info, "syncAll finished: failures=\(failures.count) warnings=\(warnings.count) skipped=\(skipped)")
 
         // A credential whose connections are also held by another credential is
         // about to be merged by the repair, so it must not be offered for
@@ -928,6 +977,12 @@ final class AppModel {
                 names: missingCredentialNames,
                 credentialIDs: missingCredentialIDs,
                 cloudBacked: useCloudKit
+            )
+        } else if let warning = warnings.first {
+            syncState = .waiting(
+                title: String(localized: "Sync completed with warnings"),
+                detail: warning,
+                credentialIDs: []
             )
         } else {
             syncState = .success
@@ -1063,7 +1118,8 @@ final class AppModel {
     /// range, so each run picks up without re-scanning prior pages.
     func searchOlderHistory(for institution: Institution) async {
         let credentialID = institution.credentialID
-        guard !activeHistoryBackfills.contains(credentialID), syncState != .syncing else { return }
+        guard !activeHistoryBackfills.contains(credentialID), activeSync == nil,
+              syncState != .syncing, !isRepairingConnections else { return }
 
         do {
             guard let secret = try credentials.secret(for: credentialID),
