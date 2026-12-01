@@ -6,6 +6,8 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-01
+
 ### Fixed
 
 - Show successful bank updates when another bank on the same SimpleFIN
