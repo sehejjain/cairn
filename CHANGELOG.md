@@ -6,6 +6,20 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-01
+
+### Fixed
+
+- Align spending and net-worth charts on Mac, give upcoming payments more
+  space, and stack the dashboard in narrow windows.
+- Let Today put spending and net worth side by side when there is room on
+  iPhone Duo and iPad. Keep dashboard sections stacked at accessibility text sizes.
+- Keep chart gestures from recalculating dashboard data. Count Review Inbox
+  items in the background without loading the full transaction history.
+- Refresh Activity and the Review Inbox count after changes arrive from iCloud.
+- Make forecast widget labels, CSV import instructions, and recurring payment
+  details available to localization.
+
 ## [1.8.0] - 2026-12-01
 
 ### Fixed

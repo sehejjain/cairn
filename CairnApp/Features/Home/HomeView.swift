@@ -26,7 +26,6 @@ struct HomeView: View {
     @State private var showingManualAccount = false
     @State private var budgetTransactions: [BudgetTransaction] = []
     @State private var spendingHistory: [FlowChartPoint] = []
-    @State private var spendingSelection: Date?
     @State private var budgetReloadToken = 0
     @State private var didLoadBudgetSummary = false
     @State private var budgetLoadFailed = false
@@ -81,41 +80,55 @@ struct HomeView: View {
 
     private var pageMaxWidth: CGFloat {
         #if os(macOS)
-        CairnTheme.desktopMaxWidth
+        destination == .today ? 1_240 : CairnTheme.desktopMaxWidth
         #else
         CairnTheme.screenMaxWidth
         #endif
     }
 
+    @ViewBuilder
     private var todayContent: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            todayHeader
-            #if os(macOS)
-            FlowColumns(minimumColumnWidth: 360) {
+        #if os(macOS)
+        let minimumColumnWidth: CGFloat = 412
+        VStack(alignment: .leading, spacing: CairnTheme.Spacing.xxl) {
+            Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            FlowColumns(minimumColumnWidth: minimumColumnWidth) {
                 spendingSummary
             } secondary: {
-                NetWorthHero(accounts: accounts, settings: settings)
+                NetWorthHero(accounts: accounts, settings: settings, alignsWithSpending: true)
             }
-            FlowColumns(minimumColumnWidth: 320) {
-                FlowSection { FlowUpcomingPayments(currency: budgetCurrency) }
-            } secondary: {
-                FlowSection {
-                    planLink
-                    SyncIssueCard()
-                    syncStatus
+            FlowSection {
+                FlowColumns(primaryFraction: 0.6, minimumColumnWidth: minimumColumnWidth) {
+                    FlowUpcomingPayments(currency: budgetCurrency)
+                } secondary: {
+                    VStack(alignment: .leading, spacing: 12) {
+                        planLink
+                        SyncIssueCard()
+                        syncStatus
+                    }
                 }
             }
-            #else
-            spendingSummary
-            FlowSection {
-                NetWorthHero(accounts: accounts, settings: settings, compact: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 16)
+        #else
+        VStack(alignment: .leading, spacing: 28) {
+            todayHeader
+            FlowColumns(minimumColumnWidth: 250, spacing: 28) {
+                spendingSummary
+            } secondary: {
+                FlowSection {
+                    NetWorthHero(accounts: accounts, settings: settings, compact: true)
+                }
             }
             FlowUpcomingPayments(currency: budgetCurrency)
             planLink
             SyncIssueCard()
             syncStatus
-            #endif
         }
+        #endif
     }
 
     private var todayHeader: some View {
@@ -196,69 +209,54 @@ struct HomeView: View {
                 ContentUnavailableView("Spending unavailable", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
                 Button("Retry") { budgetReloadToken &+= 1 }
             } else if didLoadBudgetSummary {
-                let selected = FlowChartPoint.nearest(to: spendingSelection, in: spendingHistory)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(selected == nil ? "Spent this month" : "Spent through")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    AmountText(money: Money(minorUnits: selected?.minorUnits ?? spendingHistory.last?.minorUnits ?? 0,
-                                            currency: budgetCurrency),
-                               font: destination == .today ? .cairnHero : .cairnDisplay,
-                               deemphasizeFraction: true, animatesChanges: false)
-                        .accessibilityIdentifier("spendingHeadlineAmount")
-                    Group {
-                        if let selected {
-                            Text(selected.date, format: .dateTime.month(.abbreviated).day().year())
-                        } else {
-                            Text(Date.now, format: .dateTime.month(.wide).year())
-                        }
-                    }
-                    .font(.subheadline).foregroundStyle(.secondary)
-                }
-                if budgetingEnabled, let summary = budgetSnapshot, summary.plannedMinorUnits > 0 {
-                    ViewThatFits(in: .horizontal) {
-                        HStack {
-                            Text("Planned categories").font(.subheadline.weight(.medium))
-                            Spacer(minLength: 8)
-                            remainingText(summary)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Planned categories").font(.subheadline.weight(.medium))
-                            remainingText(summary)
-                        }
-                    }
-                    FlowBudgetRuler(spent: summary.budgetedSpentMinorUnits, planned: summary.plannedMinorUnits,
-                                    currency: summary.currency)
-                    if summary.unbudgetedMinorUnits > 0 {
-                        let unplanned = Money(minorUnits: summary.unbudgetedMinorUnits, currency: summary.currency).formatted()
-                        Text("\(unplanned) outside planned categories")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if budgetingEnabled, budgetLoadFailed {
-                    HStack {
-                        Text("Budget progress unavailable").font(.subheadline).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Retry") { budgetReloadToken &+= 1 }.frame(minHeight: 44)
-                    }
-                } else if budgetingEnabled {
-                    NavigationLink { budgetDestination } label: {
-                        Label("Set category limits", systemImage: "plus.circle").font(.subheadline)
-                    }
-                    .frame(minHeight: 44)
-                }
-                if destination == .today {
-                    FlowLineChart(points: spendingHistory, currency: budgetCurrency,
-                                  title: "Spending this month", includesZero: true, compact: compactCharts,
-                                  selection: $spendingSelection)
-                        .accessibilityIdentifier("todaySpendingChart")
+                TodaySpendingSummary(points: spendingHistory, currency: budgetCurrency, compact: compactCharts) {
+                    spendingBudgetProgress
                 }
             } else {
                 ProgressView("Loading spending").frame(maxWidth: .infinity, minHeight: 100)
             }
-            NavigationLink { InsightsView() } label: {
-                FlowLinkRow(title: "Spending detail", symbol: "chart.pie")
+            if compactCharts || !didLoadBudgetSummary || spendingLoadFailed {
+                NavigationLink { InsightsView() } label: {
+                    FlowLinkRow(title: "Spending detail", symbol: "chart.pie")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("spendingDetails")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("spendingDetails")
+        }
+    }
+
+    @ViewBuilder
+    private var spendingBudgetProgress: some View {
+        if budgetingEnabled, let summary = budgetSnapshot, summary.plannedMinorUnits > 0 {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text("Planned categories").font(.subheadline.weight(.medium))
+                    Spacer(minLength: 8)
+                    remainingText(summary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Planned categories").font(.subheadline.weight(.medium))
+                    remainingText(summary)
+                }
+            }
+            FlowBudgetRuler(spent: summary.budgetedSpentMinorUnits, planned: summary.plannedMinorUnits,
+                            currency: summary.currency)
+            if summary.unbudgetedMinorUnits > 0 {
+                let unplanned = Money(minorUnits: summary.unbudgetedMinorUnits, currency: summary.currency).formatted()
+                Text("\(unplanned) outside planned categories")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else if budgetingEnabled, budgetLoadFailed {
+            HStack {
+                Text("Budget progress unavailable").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button("Retry") { budgetReloadToken &+= 1 }.frame(minHeight: 44)
+            }
+        } else if budgetingEnabled {
+            NavigationLink { budgetDestination } label: {
+                Label("Set category limits", systemImage: "plus.circle").font(.subheadline)
+            }
+            .frame(minHeight: 44)
         }
     }
 
@@ -642,6 +640,58 @@ struct HomeView: View {
     }
 }
 
+private struct TodaySpendingSummary<BudgetProgress: View>: View {
+    let points: [FlowChartPoint]
+    let currency: Currency
+    let compact: Bool
+    @ViewBuilder var budgetProgress: BudgetProgress
+
+    @State private var selection: Date?
+
+    var body: some View {
+        let selected = FlowChartPoint.nearest(to: selection, in: points)
+        VStack(alignment: .leading, spacing: compact ? 14 : CairnTheme.Spacing.l) {
+            VStack(alignment: .leading, spacing: compact ? 5 : CairnTheme.Spacing.s) {
+                HStack {
+                    Text(selected == nil ? "Spent this month" : "Spent through")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if !compact {
+                        Spacer()
+                        NavigationLink { InsightsView() } label: {
+                            Label("Details", systemImage: "arrow.up.right")
+                                .font(.subheadline)
+                                .foregroundStyle(CairnTheme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Spending detail")
+                        .accessibilityIdentifier("spendingDetails")
+                    }
+                }
+                AmountText(money: Money(minorUnits: selected?.minorUnits ?? points.last?.minorUnits ?? 0,
+                                        currency: currency),
+                           font: .cairnHero,
+                           deemphasizeFraction: true, animatesChanges: false)
+                    .accessibilityIdentifier("spendingHeadlineAmount")
+                Group {
+                    if let selected {
+                        Text(selected.date, format: .dateTime.month(.abbreviated).day().year())
+                    } else {
+                        Text(Date.now, format: .dateTime.month(.wide).year())
+                    }
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if compact { budgetProgress }
+            FlowLineChart(points: points, currency: currency, title: "Spending this month",
+                          includesZero: true, compact: compact,
+                          emptyTrendMessage: compact ? nil : "The spending trend appears after the first day of the month.",
+                          selection: $selection)
+                .accessibilityIdentifier("todaySpendingChart")
+            if !compact { budgetProgress }
+        }
+    }
+}
+
 /// One account row plus its trailing hairline, emitted as a single view so the
 /// list never has to build two elements to place a divider.
 private struct AccountGroupEntry: View {
@@ -684,90 +734,61 @@ struct NetWorthHero: View {
     let accounts: [Account]
     let settings: [AppSettings]
     var compact = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let alignsWithSpending: Bool
     @Query private var chartTransactions: [LedgerTransaction]
-    @State private var selection: Date?
 
-    init(accounts: [Account], settings: [AppSettings], compact: Bool = false) {
+    init(accounts: [Account], settings: [AppSettings], compact: Bool = false, alignsWithSpending: Bool = false) {
         self.accounts = accounts
         self.settings = settings
         self.compact = compact
+        self.alignsWithSpending = alignsWithSpending
         _chartTransactions = Query(filter: NetWorthMath.transactionPredicate(days: 30))
     }
 
-    private var totals: [CurrencyTotal] { NetWorthMath.totals(accounts: accounts) }
-    private var currency: Currency {
-        NetWorthMath.primaryCurrency(totals: totals, home: NetWorthMath.homeCurrency(settings: settings))
-    }
-    private var total: Int64 {
-        totals.first { $0.currency == currency }?.totalMinorUnits ?? 0
-    }
-    private var series: [(date: Date, balanceMinorUnits: Int64)] {
-        NetWorthMath.series(accounts: accounts, currency: currency, transactions: chartTransactions, days: 30)
-    }
-    private var chartPoints: [FlowChartPoint] {
-        series.map { FlowChartPoint(date: $0.date, minorUnits: $0.balanceMinorUnits) }
-    }
     var body: some View {
-        let change = NetWorthMath.change(in: series)
-        let split = NetWorthMath.assetsAndLiabilities(accounts: accounts, currency: currency)
+        let totals = NetWorthMath.totals(accounts: accounts)
+        let currency = NetWorthMath.primaryCurrency(totals: totals, home: NetWorthMath.homeCurrency(settings: settings))
+        let series = NetWorthMath.series(accounts: accounts, currency: currency, transactions: chartTransactions, days: 30)
+        NetWorthSummary(
+            currency: currency,
+            total: totals.first { $0.currency == currency }?.totalMinorUnits ?? 0,
+            otherCurrencyCount: max(0, totals.count - 1),
+            chartPoints: series.map { FlowChartPoint(date: $0.date, minorUnits: $0.balanceMinorUnits) },
+            delta: NetWorthMath.change(in: series).delta,
+            split: compact ? nil : NetWorthMath.assetsAndLiabilities(accounts: accounts, currency: currency),
+            compact: compact,
+            alignsWithSpending: alignsWithSpending
+        )
+    }
+}
+
+private struct NetWorthSummary: View {
+    let currency: Currency
+    let total: Int64
+    let otherCurrencyCount: Int
+    let chartPoints: [FlowChartPoint]
+    let delta: Int64
+    let split: (assets: Int64, liabilities: Int64)?
+    let compact: Bool
+    let alignsWithSpending: Bool
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selection: Date?
+
+    var body: some View {
         let selected = FlowChartPoint.nearest(to: selection, in: chartPoints)
 
         VStack(alignment: .leading, spacing: CairnTheme.Spacing.l) {
-            NavigationLink {
-                NetWorthView()
-            } label: {
-                VStack(alignment: .leading, spacing: CairnTheme.Spacing.s) {
-                    HStack {
-                        Text("Net worth")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Group {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                Label("History", systemImage: "arrow.up.right")
-                                    .labelStyle(.iconOnly)
-                            } else {
-                                Label("History", systemImage: "arrow.up.right")
-                            }
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(CairnTheme.accent)
-                    }
-                    AmountText(
-                        money: Money(minorUnits: selected?.minorUnits ?? total, currency: currency),
-                        font: compact ? .cairnDisplay : .cairnHero,
-                        deemphasizeFraction: true,
-                        animatesChanges: false
-                    )
-                    .accessibilityIdentifier("netWorthHeadlineAmount")
-                }
-                .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: alignsWithSpending ? CairnTheme.Spacing.s : CairnTheme.Spacing.l) {
+                headline(selected)
+                comparison(selected)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("netWorthDetails")
-            .accessibilityHint("Shows your net-worth history and account breakdown")
-
-            ZStack(alignment: .leading) {
-                let date = (selected?.date ?? .now).formatted(date: .abbreviated, time: .omitted)
-                Text("Balance on \(date)")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .opacity(selected == nil ? 0 : 1)
-                    .accessibilityHidden(selected == nil)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: CairnTheme.Spacing.s) { changeDescription(change) }
-                    VStack(alignment: .leading, spacing: CairnTheme.Spacing.xs) { changeDescription(change) }
-                }
-                .opacity(selected == nil ? 1 : 0)
-                .accessibilityHidden(selected != nil)
-            }
-
             FlowLineChart(
                 points: chartPoints,
                 currency: currency, title: "Net worth history", compact: compact, selection: $selection
             )
             .accessibilityIdentifier("netWorthChart")
-            if !compact {
+            if let split {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 24) {
                         heroMetric("Assets", Money(minorUnits: split.assets, currency: currency))
@@ -782,34 +803,86 @@ struct NetWorthHero: View {
                 Text("Balance history is derived from transactions, not investment performance.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if totals.count > 1 {
-                Text("Plus balances in ^[\(totals.count - 1) other currency](inflect: true)")
+            if otherCurrencyCount > 0 {
+                Text("Plus balances in ^[\(otherCurrencyCount) other currency](inflect: true)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.top, CairnTheme.Spacing.s)
+        .padding(.horizontal, alignsWithSpending ? 0 : 4)
+        .padding(.top, alignsWithSpending ? 0 : CairnTheme.Spacing.s)
+    }
+
+    private func headline(_ selected: FlowChartPoint?) -> some View {
+        NavigationLink {
+            NetWorthView()
+        } label: {
+            VStack(alignment: .leading, spacing: CairnTheme.Spacing.s) {
+                HStack {
+                    Text("Net worth")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Label("History", systemImage: "arrow.up.right")
+                                .labelStyle(.iconOnly)
+                        } else {
+                            Label("History", systemImage: "arrow.up.right")
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(CairnTheme.accent)
+                }
+                AmountText(
+                    money: Money(minorUnits: selected?.minorUnits ?? total, currency: currency),
+                    font: compact ? .cairnDisplay : .cairnHero,
+                    deemphasizeFraction: true,
+                    animatesChanges: false
+                )
+                .accessibilityIdentifier("netWorthHeadlineAmount")
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("netWorthDetails")
+        .accessibilityHint("Shows your net-worth history and account breakdown")
+    }
+
+    private func comparison(_ selected: FlowChartPoint?) -> some View {
+        ZStack(alignment: .leading) {
+            let date = (selected?.date ?? .now).formatted(date: .abbreviated, time: .omitted)
+            Text("Balance on \(date)")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .opacity(selected == nil ? 0 : 1)
+                .accessibilityHidden(selected == nil)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: CairnTheme.Spacing.s) { changeDescription }
+                VStack(alignment: .leading, spacing: CairnTheme.Spacing.xs) { changeDescription }
+            }
+            .opacity(selected == nil ? 1 : 0)
+            .accessibilityHidden(selected != nil)
+        }
     }
 
     @ViewBuilder
-    private func changeDescription(_ change: (delta: Int64, ratio: Double?)) -> some View {
-        if change.delta == 0 {
+    private var changeDescription: some View {
+        if delta == 0 {
             Text("No change in 30 days")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         } else {
             Label {
                 AmountText(
-                    money: Money(minorUnits: change.delta, currency: currency),
+                    money: Money(minorUnits: delta, currency: currency),
                     showSign: true,
                     font: .subheadline,
-                    colorOverride: change.delta < 0 ? CairnTheme.negative : CairnTheme.positive
+                    colorOverride: delta < 0 ? CairnTheme.negative : CairnTheme.positive
                 )
             } icon: {
-                Image(systemName: change.delta < 0 ? "arrow.down.right" : "arrow.up.right")
+                Image(systemName: delta < 0 ? "arrow.down.right" : "arrow.up.right")
             }
-            .foregroundStyle(change.delta < 0 ? CairnTheme.negative : CairnTheme.positive)
+            .foregroundStyle(delta < 0 ? CairnTheme.negative : CairnTheme.positive)
             Text("in the last 30 days")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

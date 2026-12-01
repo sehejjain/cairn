@@ -4529,6 +4529,54 @@
     },
     "Your Cairn alerts are ready": {
       "comment": "Title of the test notification."
+    },
+    "Any CSV with date, description, and amount columns." : {
+      "comment": "Help for the generic CSV import preset.",
+      "extractionState": "manual"
+    },
+    "Based on synced history" : {},
+    "Budget progress unavailable" : {},
+    "Canceled" : {},
+    "Every 2 weeks" : {
+      "comment": "Recurring payment cadence.",
+      "extractionState": "manual"
+    },
+    "Every 6 months" : {
+      "comment": "Recurring payment cadence.",
+      "extractionState": "manual"
+    },
+    "Money in" : {},
+    "Money out" : {},
+    "Monthly" : {
+      "comment": "Recurring payment cadence.",
+      "extractionState": "manual"
+    },
+    "Planned categories" : {},
+    "Possible" : {
+      "comment": "Short label for a recurring payment detected with lower confidence.",
+      "extractionState": "manual"
+    },
+    "Quarterly" : {
+      "comment": "Recurring payment cadence.",
+      "extractionState": "manual"
+    },
+    "Spent through" : {},
+    "The spending trend appears after the first day of the month." : {},
+    "Wallet → Apple Card → Savings → Documents → Export Transactions (CSV)." : {
+      "comment": "Help for exporting Apple Savings activity as CSV.",
+      "extractionState": "manual"
+    },
+    "Wallet → Apple Card → Statements → Export Transactions (CSV)." : {
+      "comment": "Help for exporting an Apple Card statement as CSV.",
+      "extractionState": "manual"
+    },
+    "Weekly" : {
+      "comment": "Recurring payment cadence.",
+      "extractionState": "manual"
+    },
+    "Yearly" : {
+      "comment": "Recurring payment cadence.",
+      "extractionState": "manual"
     }
   },
   "version" : "1.1"

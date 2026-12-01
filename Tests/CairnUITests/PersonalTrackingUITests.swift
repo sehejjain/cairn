@@ -15,13 +15,18 @@ final class PersonalTrackingUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Today"].waitForExistence(timeout: 15))
         XCTAssertEqual(app.tabBars.buttons.count, 4)
         let spending = app.otherElements["todaySpendingChart"].firstMatch
+        let hasMultipleSpendingDays = Calendar.current.component(.day, from: .now) > 1
         XCTAssertTrue(spending.waitForExistence(timeout: 10))
         reveal(spending, in: app)
-        let spendingAmount = app.staticTexts["spendingHeadlineAmount"]
         spending.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        let currentSpending = spendingAmount.label
+        let currentSpending = spending.value as? String
+        XCTAssertNotNil(currentSpending)
         scrub(spending, to: 0.28)
-        XCTAssertNotEqual(spendingAmount.label, currentSpending)
+        if hasMultipleSpendingDays {
+            XCTAssertNotEqual(spending.value as? String, currentSpending)
+        } else {
+            XCTAssertEqual(spending.value as? String, currentSpending)
+        }
         capture("Flow Today spending", app: app)
         let chartTop = spending.frame.minY
         spending.swipeUp(velocity: .slow)
@@ -58,6 +63,7 @@ final class PersonalTrackingUITests: XCTestCase {
         app.buttons["Next month"].tap()
         XCTAssertEqual(monthPicker.value as? String, currentMonth)
         XCTAssertFalse(app.buttons["Next month"].isEnabled)
+        app.buttons["Previous month"].tap()
 
         let pace = app.otherElements["spendingPaceChart"].firstMatch
         reveal(pace, in: app)

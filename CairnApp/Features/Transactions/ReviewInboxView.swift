@@ -5,7 +5,7 @@ import CairnCore
 /// A focused queue for transactions that have not been fully reviewed.
 struct ReviewInboxView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \LedgerTransaction.modifiedAt, order: .reverse)
+    @Query(filter: ReviewInboxItem.predicate, sort: \LedgerTransaction.modifiedAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     private struct UndoState {
@@ -21,6 +21,7 @@ struct ReviewInboxView: View {
     }
 
     var body: some View {
+        let items = items
         ScrollView {
             LazyVStack(alignment: .leading, spacing: CairnTheme.Spacing.l) {
                 if items.isEmpty {

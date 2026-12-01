@@ -23,13 +23,20 @@ struct FlowSection<Content: View>: View {
 /// A dashboard pair that becomes a vertical flow when each column would be
 /// too narrow. Keeping one layout container preserves chart selection on resize.
 struct FlowColumns<Primary: View, Secondary: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var primaryFraction: CGFloat = 0.5
     var minimumColumnWidth: CGFloat = 320
+    var spacing: CGFloat = 32
     @ViewBuilder var primary: Primary
     @ViewBuilder var secondary: Secondary
 
     var body: some View {
-        FlowColumnsLayout(primaryFraction: primaryFraction, minimumColumnWidth: minimumColumnWidth) {
+        FlowColumnsLayout(
+            primaryFraction: primaryFraction,
+            minimumColumnWidth: minimumColumnWidth,
+            spacing: spacing,
+            stackColumns: dynamicTypeSize.isAccessibilitySize
+        ) {
             primary.frame(maxWidth: .infinity, alignment: .leading)
             secondary.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -39,7 +46,8 @@ struct FlowColumns<Primary: View, Secondary: View>: View {
 private struct FlowColumnsLayout: Layout {
     let primaryFraction: CGFloat
     let minimumColumnWidth: CGFloat
-    private let spacing: CGFloat = 32
+    let spacing: CGFloat
+    let stackColumns: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? minimumColumnWidth * 2 + spacing
@@ -68,7 +76,7 @@ private struct FlowColumnsLayout: Layout {
     }
 
     private func columnWidths(in width: CGFloat) -> [CGFloat] {
-        guard width >= minimumColumnWidth * 2 + spacing else { return [width, width] }
+        guard !stackColumns, width >= minimumColumnWidth * 2 + spacing else { return [width, width] }
         let available = width - spacing
         let first = min(available - minimumColumnWidth, max(minimumColumnWidth, available * primaryFraction))
         return [first, available - first]
@@ -165,6 +173,7 @@ struct FlowLineChart: View {
     let title: LocalizedStringKey
     var includesZero = false
     var compact = false
+    var emptyTrendMessage: LocalizedStringKey?
     @Binding var selection: Date?
     @ScaledMetric(relativeTo: .body) private var chartHeight = 180.0
 
@@ -174,7 +183,14 @@ struct FlowLineChart: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !points.isEmpty {
+            if points.count < 2, let emptyTrendMessage {
+                Text(emptyTrendMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(CairnTheme.Spacing.l)
+                    .frame(maxWidth: .infinity, minHeight: chartHeight / 3, alignment: .leading)
+                    .background(CairnTheme.surface, in: RoundedRectangle(cornerRadius: CairnTheme.tileRadius))
+            } else if !points.isEmpty {
                 Chart {
                     ForEach(points) { point in
                         LineMark(x: .value("Date", point.date), y: .value("Amount", value(point.minorUnits)))
