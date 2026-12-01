@@ -71,12 +71,16 @@ struct CairnStatusWidgetView: View {
         }
     }
 
-    private var explanation: LocalizedStringKey {
+    private var statusText: Text {
+        Text(verbatim: entry.snapshot.statusLabel)
+    }
+
+    private var explanation: Text {
         switch entry.snapshot.status {
-        case .onTrack: "Based on saved balances"
-        case .review: "Check data and plans"
-        case .needsAttention: "A shortfall is forecast"
-        case .unavailable: "Open Cairn to refresh"
+        case .onTrack: Text("Based on saved balances")
+        case .review: Text("Check data and plans")
+        case .needsAttention: Text("A shortfall is forecast")
+        case .unavailable: Text("Open Cairn to refresh")
         }
     }
 
@@ -91,8 +95,8 @@ struct CairnStatusWidgetView: View {
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 3) {
                     Label("Cairn forecast", systemImage: symbol).font(.caption.weight(.semibold))
-                    Text(entry.snapshot.statusLabel).font(.headline)
-                    Text(explanation).font(.caption)
+                    statusText.font(.headline)
+                    explanation.font(.caption)
                 }
             case .systemSmall:
                 compactContent
@@ -108,7 +112,7 @@ struct CairnStatusWidgetView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Cairn cash-flow forecast")
-        .accessibilityValue(entry.snapshot.statusLabel)
+        .accessibilityValue(statusText)
         .accessibilityHint("Opens the forecast and confirmed plans in Cairn")
         .widgetURL(SystemSurfaceDestination.forecast.url)
     }
@@ -124,11 +128,11 @@ struct CairnStatusWidgetView: View {
             }
             .font(.caption.weight(.semibold))
             Spacer(minLength: 0)
-            Text(entry.snapshot.statusLabel)
+            statusText
                 .font(.title3.weight(.semibold))
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
-            Text(entry.snapshot.status == .onTrack ? "30-day outlook" : explanation)
+            (entry.snapshot.status == .onTrack ? Text("30-day outlook") : explanation)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -153,11 +157,11 @@ struct CairnStatusWidgetView: View {
                     .font(.title2)
                     .foregroundStyle(tint)
                     .widgetAccentable()
-                Text(entry.snapshot.statusLabel)
+                statusText
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
-                Text(explanation)
+                explanation
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

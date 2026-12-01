@@ -60,7 +60,7 @@ struct ImportTransactionsSheet: View {
                 } header: {
                     Text("File")
                 } footer: {
-                    Text("\(document.headers.count) columns detected. \(String(localized: preset.summary))")
+                    Text("\(document.headers.count) columns detected. \(Text(preset.summary))")
                 }
 
                 if mapping == nil {

@@ -21,11 +21,11 @@ struct TransactionsView: View {
     private var tags: [Tag]
     @Query(sort: [SortDescriptor(\Account.displayOrder)])
     private var accounts: [Account]
-    @Query private var reviewTransactions: [LedgerTransaction]
 
     @State private var feed: TransactionsFeed?
     @State private var filter = TransactionFilter()
     @State private var searchText = ""
+    @State private var reviewCount: Int?
 
     enum QuickFilter: String, CaseIterable, Identifiable {
         case all, spending, income, pending, uncategorized
@@ -68,7 +68,6 @@ struct TransactionsView: View {
                 }
             }
             .cairnScreen(maxWidth: activityWidth)
-            .animation(CairnTheme.Motion.standard, value: feed?.rows.count ?? 0)
         }
         .cairnScrollEdge()
         .cairnCanvas()
@@ -89,6 +88,18 @@ struct TransactionsView: View {
                 feed = TransactionsFeed(container: model.container, filter: filter)
             }
         }
+        .task(id: model.remoteStoreRevision) {
+            let container = model.container
+            let counter = await Task.detached(priority: .utility) {
+                ReviewInboxCounter(modelContainer: container)
+            }.value
+            let saves = NotificationCenter.default.notifications(named: ModelContext.didSave)
+            if let count = try? await counter.count(), !Task.isCancelled { reviewCount = count }
+            for await _ in saves {
+                guard !Task.isCancelled else { break }
+                if let count = try? await counter.count(), !Task.isCancelled { reviewCount = count }
+            }
+        }
         // Debounce typing: cancel the pending update when the text changes
         // again, so the query only rebuilds after a pause.
         .task(id: searchText) {
@@ -102,17 +113,16 @@ struct TransactionsView: View {
         .onChange(of: model.historyProgressRevision) { _, _ in
             feed?.reload()
         }
+        .onChange(of: model.remoteStoreRevision) { _, _ in
+            feed?.reload()
+        }
         .onChange(of: model.syncState) { _, state in
             if state != .syncing { feed?.reload() }
-        }
-        .onChange(of: reviewTransactions.count) { _, _ in
-            feed?.reload()
         }
     }
 
     private var reviewInboxEntryPoint: some View {
-        let count = ReviewInboxItem.items(from: reviewTransactions.map { $0.rowValue() }).count
-        return NavigationLink {
+        NavigationLink {
             ReviewInboxView()
         } label: {
             HStack(spacing: 12) {
@@ -124,18 +134,18 @@ struct TransactionsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Review inbox")
                         .font(.body.weight(.medium))
-                    if count == 0 {
+                    if reviewCount == 0 {
                         Text("All caught up")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                    } else {
+                    } else if let count = reviewCount {
                         Text("^[\(count) transaction](inflect: true) to review")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                if count > 0 {
+                if let count = reviewCount, count > 0 {
                     Text(count.formatted())
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(CairnTheme.accent)
@@ -154,7 +164,9 @@ struct TransactionsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("reviewInboxEntry")
-        .accessibilityHint(count == 0 ? "Review recently added transactions" : "Review \(count) transactions that need attention")
+        .accessibilityHint((reviewCount ?? 0) > 0
+                           ? "Review \(reviewCount ?? 0) transactions that need attention"
+                           : "Review recently added transactions")
     }
 
     private var activityWidth: CGFloat {
@@ -355,5 +367,12 @@ struct TransactionsView: View {
                 clearFilters()
             }
         }
+    }
+}
+
+@ModelActor
+private actor ReviewInboxCounter {
+    func count() throws -> Int {
+        try modelContext.fetchCount(FetchDescriptor<LedgerTransaction>(predicate: ReviewInboxItem.predicate))
     }
 }

@@ -283,7 +283,7 @@ private struct ConfirmedCommitmentRow: View {
                 Text(commitment.name.isEmpty ? "Confirmed commitment" : commitment.name)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
-                Text(commitmentDetail)
+                commitmentDetail
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -304,12 +304,20 @@ private struct ConfirmedCommitmentRow: View {
         .accessibilityHint("Double tap to edit this confirmed plan")
     }
 
-    private var commitmentDetail: String {
-        [
-            String(localized: commitment.cadence.displayName),
-            commitment.nextDueDate.formatted(.dateTime.month(.abbreviated).day()),
-            commitment.state.rawValue.capitalized
-        ].joined(separator: " · ")
+    private var commitmentDetail: Text {
+        let cadence = Text(commitment.cadence.displayName)
+        let date = Text(commitment.nextDueDate, format: .dateTime.month(.abbreviated).day())
+        return Text("\(cadence) · \(date) · \(commitment.state.title)")
+    }
+}
+
+private extension CommitmentState {
+    var title: Text {
+        switch self {
+        case .active: Text("Active")
+        case .paused: Text("Paused")
+        case .canceled: Text("Canceled")
+        }
     }
 }
 
@@ -496,7 +504,7 @@ struct RecurringDetailView: View {
                     minorUnits: series.monthlyEquivalentMinorUnits,
                     currency: series.currency
                 ).formatted()
-                Text("\(String(localized: series.cadence.displayName)) · about \(monthly)/mo")
+                Text("\(Text(series.cadence.displayName)) · about \(monthly)/mo")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -507,30 +515,30 @@ struct RecurringDetailView: View {
         FlowSection {
             VStack(alignment: .leading, spacing: 10) {
                 CardHeader("Details")
-                detailRow("Direction", series.direction == .outgoing ? "Money out" : "Money in")
-                detailRow("Charges seen", "\(series.occurrences)")
-                detailRow("Every", String(localized: "\(series.cadence.displayName)"))
-                detailRow("First seen", series.firstDate.formatted(date: .abbreviated, time: .omitted))
-                detailRow("Most recent", series.lastDate.formatted(date: .abbreviated, time: .omitted))
+                detailRow("Direction", series.direction == .outgoing ? Text("Money out") : Text("Money in"))
+                detailRow("Charges seen", Text(series.occurrences, format: .number))
+                detailRow("Every", Text(series.cadence.displayName))
+                detailRow("First seen", Text(verbatim: series.firstDate.formatted(date: .abbreviated, time: .omitted)))
+                detailRow("Most recent", Text(verbatim: series.lastDate.formatted(date: .abbreviated, time: .omitted)))
                 detailRow(
                     series.isOverdue() ? "Was due" : "Next expected",
-                    series.nextExpectedDate.formatted(date: .abbreviated, time: .omitted)
+                    Text(verbatim: series.nextExpectedDate.formatted(date: .abbreviated, time: .omitted))
                 )
-                detailRow("Accounts", series.accountNames.joined(separator: ", "))
-                detailRow("Evidence", series.confidenceLabel.map { String(localized: $0) } ?? "Based on synced history")
+                detailRow("Accounts", Text(verbatim: series.accountNames.joined(separator: ", ")))
+                detailRow("Evidence", series.confidenceLabel.map(Text.init) ?? Text("Based on synced history"))
                 if let categoryName = series.categoryName {
-                    detailRow("Category", categoryName)
+                    detailRow("Category", Text(verbatim: categoryName))
                 }
             }
         }
     }
 
-    private func detailRow(_ title: LocalizedStringKey, _ value: String) -> some View {
+    private func detailRow(_ title: LocalizedStringKey, _ value: Text) -> some View {
         HStack {
             Text(title)
                 .foregroundStyle(.secondary)
             Spacer()
-            Text(value)
+            value
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.trailing)
         }
@@ -578,7 +586,7 @@ private struct CommitmentEditSheet: View {
                 }
                 DatePicker("Next due", selection: $dueDate, displayedComponents: .date)
                 Picker("State", selection: $state) {
-                    ForEach(CommitmentState.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    ForEach(CommitmentState.allCases, id: \.self) { $0.title.tag($0) }
                 }
                 TextField("Account scope (optional)", text: $scope)
                 Text("Forecasts use this saved amount and date. They do not move money or predict a bank's settlement time.")

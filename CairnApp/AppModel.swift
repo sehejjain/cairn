@@ -99,6 +99,7 @@ final class AppModel {
     private(set) var activeHistoryBackfills: Set<UUID> = []
     /// Triggers observation after UserDefaults-backed history state changes.
     private(set) var historyProgressRevision = 0
+    private(set) var remoteStoreRevision = 0
 
     /// Keychain credentials with no `Institution` row, offered for reconnection.
     private(set) var recoverableCredentials: [RecoverableCredential] = []
@@ -406,10 +407,11 @@ final class AppModel {
     private func observeRemoteStoreChanges() {
         remoteChangeTask?.cancel()
         remoteChangeTask = Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(
-                named: .NSPersistentStoreRemoteChange
-            ) {
+            let changes = NotificationCenter.default.notifications(named: .NSPersistentStoreRemoteChange)
+            self?.remoteStoreRevision &+= 1
+            for await _ in changes {
                 guard let self else { return }
+                self.remoteStoreRevision &+= 1
                 await self.repairConnections()
                 self.scanForRecoverableCredentials()
             }

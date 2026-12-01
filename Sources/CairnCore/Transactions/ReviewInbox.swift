@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// The reason a transaction appears in Review Inbox. Kept as a value so the
 /// inbox can explain itself without making the UI infer state from a model.
@@ -48,5 +49,15 @@ public struct ReviewInboxItem: Sendable, Hashable, Identifiable {
 
     public static func items(from rows: [TransactionRowValue]) -> [ReviewInboxItem] {
         rows.compactMap(Self.init).sorted { $0.row.effectiveDate > $1.row.effectiveDate }
+    }
+
+    public static var predicate: Predicate<LedgerTransaction> {
+        let distantFuture = Date.distantFuture
+        return #Predicate {
+            !$0.isIgnored && (
+                $0.reviewedAt == nil || $0.modifiedAt > ($0.reviewedAt ?? distantFuture)
+                    || (!$0.isTransfer && $0.userCategory == nil && $0.autoCategory == nil)
+            )
+        }
     }
 }
