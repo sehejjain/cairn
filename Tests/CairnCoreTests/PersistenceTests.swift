@@ -182,6 +182,43 @@ struct PersistenceTests {
         #expect(message == "the disk is full")
     }
 
+    @Test("A fresh local store opens beside an unavailable database and persists at its own URL")
+    func replacementStoreRoundTrip() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let unavailable = directory.appending(path: "unavailable.store")
+        let marker = unavailable.appending(path: "original.txt")
+        let original = Data("original data".utf8)
+        try FileManager.default.createDirectory(at: unavailable, withIntermediateDirectories: true)
+        try original.write(to: marker)
+
+        guard case .failed = ModelContainerFactory.openForLaunch(requestedMode: .local, storeURL: unavailable) else {
+            Issue.record("Expected the unavailable store to fail")
+            return
+        }
+
+        let replacement = directory.appending(path: "replacement.store")
+        let id = UUID()
+        do {
+            let result = try ModelContainerFactory.make(mode: .local, storeURL: replacement)
+            let context = result.container.mainContext
+            #expect(try context.fetchCount(FetchDescriptor<Institution>()) == 0)
+            context.insert(Institution(name: "New bank", credentialID: id))
+            try context.save()
+        }
+
+        let reopened = ModelContainerFactory.openForLaunch(requestedMode: .local, storeURL: replacement)
+        guard case let .ready(container, mode, _) = reopened else {
+            Issue.record("Expected to reopen the replacement store")
+            return
+        }
+        #expect(mode == .local)
+        #expect(try container.mainContext.fetch(FetchDescriptor<Institution>()).map(\.credentialID) == [id])
+        #expect(try Data(contentsOf: marker) == original)
+    }
+
     @Test("A successful open is passed through with its CloudKit fallback reason")
     func successfulOpenPassesThrough() throws {
         let local = try ModelContainerFactory.make(mode: .local, inMemory: true)

@@ -101,10 +101,12 @@ public struct ModelContainerFactory: Sendable {
     public static func openForLaunch(
         requestedMode: StoreMode,
         inMemory: Bool = false,
-        open: (StoreMode, Bool) throws -> Result = { try make(mode: $0, inMemory: $1) }
+        storeURL: URL? = nil,
+        open: ((StoreMode, Bool) throws -> Result)? = nil
     ) -> LaunchOutcome {
         do {
-            let result = try open(requestedMode, inMemory)
+            let result = try open?(requestedMode, inMemory)
+                ?? make(mode: requestedMode, inMemory: inMemory, storeURL: storeURL)
             return .ready(
                 container: result.container,
                 mode: result.mode,
@@ -130,6 +132,7 @@ public struct ModelContainerFactory: Sendable {
     public static func make(
         mode: StoreMode,
         inMemory: Bool = false,
+        storeURL: URL? = nil,
         cloudKitContainerID: String = configuredCloudKitContainerID
     ) throws -> Result {
         let schema = Schema(versionedSchema: CairnSchemaV6.self)
@@ -138,14 +141,14 @@ public struct ModelContainerFactory: Sendable {
             // Never touch CloudKit without the entitlement: it traps instead of
             // throwing, so the local fallback below could not catch it.
             guard CloudAvailability.isAvailable else {
-                let local = try makeLocal(schema: schema, inMemory: inMemory)
+                let local = try makeLocal(schema: schema, inMemory: inMemory, storeURL: storeURL)
                 return Result(container: local, mode: .local, cloudFallbackReason: CloudAvailability.unavailableReason)
             }
 
-            let cloudConfiguration = ModelConfiguration(
-                "Cairn",
+            let cloudConfiguration = configuration(
                 schema: schema,
-                isStoredInMemoryOnly: inMemory,
+                inMemory: inMemory,
+                storeURL: storeURL,
                 cloudKitDatabase: .private(cloudKitContainerID)
             )
             do {
@@ -156,7 +159,7 @@ public struct ModelContainerFactory: Sendable {
                 )
                 return Result(container: container, mode: .cloud, cloudFallbackReason: nil)
             } catch {
-                let local = try makeLocal(schema: schema, inMemory: inMemory)
+                let local = try makeLocal(schema: schema, inMemory: inMemory, storeURL: storeURL)
                 return Result(
                     container: local,
                     mode: .local,
@@ -165,22 +168,31 @@ public struct ModelContainerFactory: Sendable {
             }
         }
 
-        let container = try makeLocal(schema: schema, inMemory: inMemory)
+        let container = try makeLocal(schema: schema, inMemory: inMemory, storeURL: storeURL)
         return Result(container: container, mode: .local, cloudFallbackReason: nil)
     }
 
-    private static func makeLocal(schema: Schema, inMemory: Bool) throws -> ModelContainer {
-        let configuration = ModelConfiguration(
-            "Cairn",
-            schema: schema,
-            isStoredInMemoryOnly: inMemory,
-            cloudKitDatabase: .none
+    private static func configuration(
+        schema: Schema,
+        inMemory: Bool,
+        storeURL: URL?,
+        cloudKitDatabase: ModelConfiguration.CloudKitDatabase
+    ) -> ModelConfiguration {
+        if let storeURL, !inMemory {
+            return ModelConfiguration("Cairn", schema: schema, url: storeURL, cloudKitDatabase: cloudKitDatabase)
+        }
+        return ModelConfiguration(
+            "Cairn", schema: schema, isStoredInMemoryOnly: inMemory, cloudKitDatabase: cloudKitDatabase
         )
+    }
+
+    private static func makeLocal(schema: Schema, inMemory: Bool, storeURL: URL?) throws -> ModelContainer {
+        let localConfiguration = configuration(schema: schema, inMemory: inMemory, storeURL: storeURL, cloudKitDatabase: .none)
         do {
             return try ModelContainer(
                 for: schema,
                 migrationPlan: CairnMigrationPlan.self,
-                configurations: configuration
+                configurations: localConfiguration
             )
         } catch {
             throw FactoryError.containerCreationFailed(error.localizedDescription)
