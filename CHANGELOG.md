@@ -6,6 +6,12 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+
+- If Cairn can’t open its database, start fresh on this device and connect with
+  a new SimpleFIN setup token. The previous database stays on disk, and the
+  new store starts with iCloud Sync off.
+
 ## [1.8.1] - 2026-12-01
 
 ### Fixed

@@ -39,6 +39,7 @@ final class AppModel {
         static let useAppleIntelligence = "cairn.useAppleIntelligenceCategorization"
         static let categorizeOnlyWhileCharging = "cairn.categorizeOnlyWhileCharging"
         static let walletSyncEnabled = "cairn.walletSyncEnabled"
+        static let replacementStoreID = "cairn.replacementStoreID"
     }
 
     enum SyncState: Equatable {
@@ -52,13 +53,11 @@ final class AppModel {
         case failed(String)
     }
 
-    /// The SwiftData container. It is replaced only when a failed launch is
-    /// retried successfully; until then no store work runs against the
-    /// placeholder container created for the error screen.
+    /// The placeholder serves the error screen until retry or reset opens a persistent store.
     @ObservationIgnored private(set) var container: ModelContainer
     private(set) var storeMode: StoreMode
     private(set) var cloudFallbackReason: String?
-    @ObservationIgnored let requestedCloud: Bool
+    @ObservationIgnored private var replacementStoreID: UUID?
     @ObservationIgnored private(set) var engine: SyncEngine
     /// Non-nil when the persistent store could not be opened. While set, the app
     /// shows the recovery screen and refuses to run sync, Wallet import,
@@ -88,7 +87,7 @@ final class AppModel {
     /// back.
     private(set) var walletSyncEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(walletSyncEnabled, forKey: Self.Keys.walletSyncEnabled)
+            UserDefaults.standard.set(walletSyncEnabled, forKey: storePreferenceKey(Self.Keys.walletSyncEnabled))
         }
     }
     var syncState: SyncState = .idle
@@ -194,15 +193,20 @@ final class AppModel {
         let sampleMode = false
         #endif
         let defaults = UserDefaults.standard
+        let replacementID = (inMemory || sampleMode) ? nil : defaults.string(forKey: Self.Keys.replacementStoreID)
+            .flatMap(UUID.init(uuidString:))
+        replacementStoreID = replacementID
+        let cloudKey = Self.storePreferenceKey(Self.Keys.useCloudKit, replacementID: replacementID)
+        let onboardingKey = Self.storePreferenceKey(Self.Keys.onboardingComplete, replacementID: replacementID)
+        let walletKey = Self.storePreferenceKey(Self.Keys.walletSyncEnabled, replacementID: replacementID)
         // Local-first: iCloud sync is opted into, never assumed. The privacy
         // policy and README both promise that data reaches iCloud only if the
         // person chooses it, and the first connection's backfill would otherwise
         // upload before anyone was asked.
-        let cloud = sampleMode ? false : ((defaults.object(forKey: Self.Keys.useCloudKit) as? Bool) ?? false)
+        let cloud = !sampleMode && defaults.bool(forKey: cloudKey)
         useCloudKit = cloud
-        requestedCloud = cloud
-        onboardingComplete = defaults.bool(forKey: Self.Keys.onboardingComplete)
-        walletSyncEnabled = (defaults.object(forKey: Self.Keys.walletSyncEnabled) as? Bool) ?? true
+        onboardingComplete = defaults.bool(forKey: onboardingKey)
+        walletSyncEnabled = (defaults.object(forKey: walletKey) as? Bool) ?? (replacementID == nil)
         lock = AppLockController(
             enabled: !sampleMode && defaults.bool(forKey: Self.Keys.appLockEnabled),
             authenticator: LocalAuthenticator()
@@ -221,7 +225,8 @@ final class AppModel {
         // person sees an error instead of a silently empty app.
         switch ModelContainerFactory.openForLaunch(
             requestedMode: cloud ? .cloud : .local,
-            inMemory: inMemory || sampleMode
+            inMemory: inMemory || sampleMode,
+            storeURL: replacementID.map(Self.replacementStoreURL)
         ) {
         case let .ready(openedContainer, mode, reason):
             container = openedContainer
@@ -232,8 +237,7 @@ final class AppModel {
             // The error screen needs a container for SwiftUI to build its view
             // tree, but this throwaway is never read from or written to: no
             // bootstrap, sync, Wallet import, categorization, or background task
-            // runs while `storeFailure` is set. Only reopening the real store
-            // can clear it, and that never touches or deletes the on-disk store.
+            // runs while `storeFailure` is set.
             guard let placeholder = try? ModelContainerFactory.make(mode: .local, inMemory: true) else {
                 fatalError("Cairn could not create a placeholder store after a failed open: \(message)")
             }
@@ -259,46 +263,84 @@ final class AppModel {
         connectivity.start()
         // A background pass must never run against a store that failed to open.
         if storeFailure == nil {
-            BackgroundCategorization.run = { [weak self] in
-                await self?.autoCategorize(scope: .background)
-            }
-            Task { await bootstrap() }
+            startStoreWork()
         } else {
             BackgroundCategorization.run = nil
         }
     }
 
     /// Re-attempts opening the persistent store after a failed launch. A second
-    /// failure keeps the recovery screen up; success replaces the placeholder
-    /// and runs the normal startup. The on-disk store is only ever opened, never
-    /// written to or removed by this.
+    /// failure keeps the recovery screen up, while success resumes normal startup.
     func retryStoreOpen() {
+        guard storeFailure != nil else { return }
         switch ModelContainerFactory.openForLaunch(
-            requestedMode: requestedCloud ? .cloud : .local,
-            inMemory: isSampleMode
+            requestedMode: useCloudKit ? .cloud : .local,
+            storeURL: replacementStoreID.map(Self.replacementStoreURL)
         ) {
-        case let .ready(openedContainer, mode, reason):
-            container = openedContainer
-            storeMode = mode
-            cloudFallbackReason = reason
-            engine = SyncEngine(modelContainer: openedContainer)
-            #if os(iOS)
-            walletEngine = WalletSyncEngine(modelContainer: openedContainer)
-            #endif
-            BackgroundCategorization.run = { [weak self] in
-                await self?.autoCategorize(scope: .background)
-            }
-            storeFailure = nil
-            Task { await bootstrap() }
+        case let .ready(container, mode, reason):
+            activateStore(container, mode: mode, cloudFallbackReason: reason)
         case let .failed(message):
             storeFailure = message
             Task { await SystemSurfaceCoordinator.clear() }
         }
     }
 
+    /// Starts onboarding in a fresh local store after confirmation. The previous
+    /// database and Keychain items are left in place for recovery.
+    func startFreshAfterStoreFailure() throws {
+        guard storeFailure != nil else { return }
+        let id = UUID()
+        let url = Self.replacementStoreURL(id)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let result = try ModelContainerFactory.make(mode: .local, storeURL: url)
+
+        // Commit the selection only after the new store opens. A replacement has
+        // its own setup preferences, so it starts local even after an interruption.
+        UserDefaults.standard.set(id.uuidString, forKey: Self.Keys.replacementStoreID)
+        replacementStoreID = id
+        useCloudKit = false
+        onboardingComplete = false
+        walletSyncEnabled = false
+        WalletAccountRetention.forget()
+        activateStore(result.container, mode: result.mode, cloudFallbackReason: nil)
+    }
+
+    private static func replacementStoreURL(_ id: UUID) -> URL {
+        URL.applicationSupportDirectory
+            .appending(path: "Cairn Recovery", directoryHint: .isDirectory)
+            .appending(path: "\(id.uuidString).store", directoryHint: .notDirectory)
+    }
+
+    private static func storePreferenceKey(_ key: String, replacementID: UUID?) -> String {
+        replacementID.map { "\(key).\($0.uuidString)" } ?? key
+    }
+
+    private func storePreferenceKey(_ key: String) -> String {
+        Self.storePreferenceKey(key, replacementID: replacementStoreID)
+    }
+
+    private func activateStore(_ container: ModelContainer, mode: StoreMode, cloudFallbackReason: String?) {
+        self.container = container
+        storeMode = mode
+        self.cloudFallbackReason = cloudFallbackReason
+        engine = SyncEngine(modelContainer: container)
+        #if os(iOS)
+        walletEngine = WalletSyncEngine(modelContainer: container)
+        #endif
+        storeFailure = nil
+        startStoreWork()
+    }
+
+    private func startStoreWork() {
+        BackgroundCategorization.run = { [weak self] in
+            await self?.autoCategorize(scope: .background)
+        }
+        Task { await bootstrap() }
+    }
+
     private func bootstrap() async {
         // Nothing runs against a placeholder store: the recovery screen is up
-        // and every store path is skipped until a retry opens the real store.
+        // and every store path is skipped until a persistent store opens.
         guard storeFailure == nil else { return }
 
         #if DEBUG
@@ -487,7 +529,7 @@ final class AppModel {
     // MARK: - Onboarding
 
     func completeOnboarding() {
-        UserDefaults.standard.set(true, forKey: Self.Keys.onboardingComplete)
+        UserDefaults.standard.set(true, forKey: storePreferenceKey(Self.Keys.onboardingComplete))
         onboardingComplete = true
         // Connecting a bank already synced it; don't spend a second request here.
         Task { try? await engine.markOnboardingComplete(useCloudKit: useCloudKit) }
@@ -1572,7 +1614,7 @@ final class AppModel {
             banner = String(localized: "Data deleted, but a stored bank credential couldn’t be removed.")
         }
 
-        UserDefaults.standard.removeObject(forKey: Self.Keys.onboardingComplete)
+        defaults.removeObject(forKey: storePreferenceKey(Self.Keys.onboardingComplete))
         // Deliberately keep the storage preference: a "This Device Only" user
         // who deletes their data must not be silently switched to iCloud. The
         // app lock is part of "everything", so it is turned off and forgotten.
@@ -1610,7 +1652,7 @@ final class AppModel {
     /// local.
     func chooseStoreMode(cloud: Bool) {
         guard cloud != useCloudKit else { return }
-        UserDefaults.standard.set(cloud, forKey: Self.Keys.useCloudKit)
+        UserDefaults.standard.set(cloud, forKey: storePreferenceKey(Self.Keys.useCloudKit))
         useCloudKit = cloud
         migrateCredentials(synchronizable: cloud)
     }
@@ -1620,7 +1662,7 @@ final class AppModel {
     /// credential is migrated immediately so it stops (or starts) syncing now.
     func requestStoreModeChange(to mode: StoreMode) {
         let cloud = mode == .cloud
-        UserDefaults.standard.set(cloud, forKey: Self.Keys.useCloudKit)
+        UserDefaults.standard.set(cloud, forKey: storePreferenceKey(Self.Keys.useCloudKit))
         useCloudKit = cloud
         migrateCredentials(synchronizable: cloud)
         banner = cloud
