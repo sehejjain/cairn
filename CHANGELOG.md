@@ -6,6 +6,8 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-03
+
 ### Added
 
 - If Cairn can’t open its database, start fresh on this device and connect with
