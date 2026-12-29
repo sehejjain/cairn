@@ -6,6 +6,11 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+
+- In regions where Apple indicates age-range sharing is required, Cairn
+  requests an age bracket at launch and keeps the response on-device.
+
 ## [1.9.0] - 2026-12-03
 
 ### Added
