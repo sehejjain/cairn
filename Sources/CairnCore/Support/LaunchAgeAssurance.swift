@@ -3,7 +3,7 @@ import Foundation
 /// Applies the launch-time age signal policy independently of onboarding and storage.
 @MainActor
 public final class LaunchAgeAssurance {
-    public enum Signal {
+    public enum Signal: Sendable {
         case shared(lowerBound: Int?, upperBound: Int?)
         case declined
         case unavailable
