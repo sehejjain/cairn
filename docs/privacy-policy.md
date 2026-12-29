@@ -71,7 +71,11 @@ copy on another device stays until you remove it there too.
 
 ## Children
 
-Cairn is not directed at children and collects no data from anyone.
+Cairn is intended for general personal finance use. Where Apple indicates that
+age-range sharing is required, Cairn asks the operating system for an age
+bracket at launch. Cairn receives no birth date. It processes the bracket on
+your device, discards it after the check, and keeps only a local record that
+the request was handled.
 
 ## Changes
 

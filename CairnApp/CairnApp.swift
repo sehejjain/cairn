@@ -1,3 +1,4 @@
+import CairnCore
 import SwiftUI
 import SwiftData
 import UserNotifications
@@ -23,6 +24,7 @@ final class CairnAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct CairnApp: App {
     @State private var model = AppModel()
+    @State private var ageAssurance = LaunchAgeAssurance()
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @UIApplicationDelegateAdaptor(CairnAppDelegate.self) private var appDelegate
@@ -45,6 +47,7 @@ struct CairnApp: App {
                 }
             }
             .environment(model)
+            .modifier(RequestLaunchAgeRange(assurance: ageAssurance, enabled: !model.isSampleMode))
             .onOpenURL { SystemSurfaceRouter.shared.open($0) }
             .task {
                 IntentBridge.shared.register(model)
