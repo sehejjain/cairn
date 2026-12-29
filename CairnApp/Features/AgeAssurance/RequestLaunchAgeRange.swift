@@ -19,11 +19,7 @@ struct RequestLaunchAgeRange: ViewModifier {
     private var provider: LaunchAgeAssurance.Provider? {
         guard #available(iOS 26.4, macOS 26.4, *) else { return nil }
         return LaunchAgeAssurance.Provider(
-            isRequired: {
-                // This is the age-range-specific flag on both platforms.
-                // isEligibleForAgeFeatures can return false on macOS.
-                try await AgeRangeService.shared.requiredRegulatoryFeatures.contains(.declaredAgeRangeRequired)
-            },
+            isRequired: { try await Self.isAgeRangeRequired() },
             request: {
                 do {
                     switch try await requestAgeRange(ageGates: 13, 16, 18) {
@@ -42,5 +38,12 @@ struct RequestLaunchAgeRange: ViewModifier {
                 }
             }
         )
+    }
+
+    @available(iOS 26.4, macOS 26.4, *)
+    nonisolated private static func isAgeRangeRequired() async throws -> Bool {
+        // Read the age-range-specific flag off the main actor. Older SDKs
+        // declare AgeRangeService without Sendable conformance.
+        try await AgeRangeService.shared.requiredRegulatoryFeatures.contains(.declaredAgeRangeRequired)
     }
 }
