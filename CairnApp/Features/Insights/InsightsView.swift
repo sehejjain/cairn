@@ -530,7 +530,7 @@ struct InsightsView: View {
                     .flowChartSelection($paceSelection)
                     .chartXAxis {
                         AxisMarks(values: [1, 8, 15, 22, data.daysInMonth]) { value in
-                            AxisValueLabel(anchor: .top) {
+                            AxisValueLabel(anchor: edgeAwareLabelAnchor(for: value)) {
                                 if let day = value.as(Int.self) { Text("\(day)").foregroundStyle(Color.secondary) }
                             }
                         }
@@ -584,6 +584,14 @@ struct InsightsView: View {
                 }
             }
         }
+    }
+
+    /// The anchor for an x-axis label under its tick. The last tick sits on the
+    /// plot's trailing edge, where a label laid out past the tick overflows the
+    /// chart and Swift Charts drops it without a trace, so that label grows
+    /// inward instead.
+    private func edgeAwareLabelAnchor(for value: AxisValue) -> UnitPoint {
+        value.index == value.count - 1 ? .topTrailing : .top
     }
 
     private func selectedPacePoint(in data: InsightsSnapshot) -> PacePoint? {
@@ -660,8 +668,8 @@ struct InsightsView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .month)) { _ in
-                        AxisValueLabel(format: .dateTime.month(.narrow), anchor: .top)
+                    AxisMarks(values: .stride(by: .month)) { value in
+                        AxisValueLabel(format: .dateTime.month(.narrow), anchor: edgeAwareLabelAnchor(for: value))
                             .foregroundStyle(Color.secondary)
                     }
                 }

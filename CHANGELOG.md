@@ -6,6 +6,11 @@ All notable changes to Cairn are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Spending charts now label the current month in the six-month trend and the
+  last day of the month in spending pace.
+
 ## [1.9.0] - 2026-12-03
 
 ### Added
